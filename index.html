@@ -1,0 +1,1018 @@
+<script type="text/javascript">
+        var gk_isXlsx = false;
+        var gk_xlsxFileLookup = {};
+        var gk_fileData = {};
+        function filledCell(cell) {
+          return cell !== '' && cell != null;
+        }
+        function loadFileData(filename) {
+        if (gk_isXlsx && gk_xlsxFileLookup[filename]) {
+            try {
+                var workbook = XLSX.read(gk_fileData[filename], { type: 'base64' });
+                var firstSheetName = workbook.SheetNames[0];
+                var worksheet = workbook.Sheets[firstSheetName];
+
+                // Convert sheet to JSON to filter blank rows
+                var jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' });
+                // Filter out blank rows (rows where all cells are empty, null, or undefined)
+                var filteredData = jsonData.filter(row => row.some(filledCell));
+
+                // Heuristic to find the header row by ignoring rows with fewer filled cells than the next row
+                var headerRowIndex = filteredData.findIndex((row, index) =>
+                  row.filter(filledCell).length >= filteredData[index + 1]?.filter(filledCell).length
+                );
+                // Fallback
+                if (headerRowIndex === -1 || headerRowIndex > 25) {
+                  headerRowIndex = 0;
+                }
+
+                // Convert filtered JSON back to CSV
+                var csv = XLSX.utils.aoa_to_sheet(filteredData.slice(headerRowIndex)); // Create a new sheet from filtered array of arrays
+                csv = XLSX.utils.sheet_to_csv(csv, { header: 1 });
+                return csv;
+            } catch (e) {
+                console.error(e);
+                return "";
+            }
+        }
+        return gk_fileData[filename] || "";
+        }
+        </script><!DOCTYPE html>
+<html>
+<head>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.2/p5.min.js"></script>
+  <style>
+    body { margin: 0; padding: 0; }
+    #status-bar-container { position: absolute; top: 0; left: 0; }
+    #game-canvas-container { position: absolute; top: 30px; left: 0; }
+    #new-game-button, #restart-button { position: absolute; }
+  </style>
+</head>
+<body>
+  <div id="status-bar-container"></div>
+  <div id="game-canvas-container"></div>
+<script>
+// Global variables shared between canvases
+let ship;
+let planets = [];
+let comets = [];
+let blackHoles = [];
+let wormholes = [];
+let alienShips = [];
+let playerBullets = [];
+let alienBullets = [];
+let sun;
+let timeStart;
+let timeLimit = 30000;
+let score = 0;
+let starDust = 4;
+let healthBlocks = 10;
+let restartButton;
+let newGameButton;
+let gradientColors = [];
+let wormholeColors = [];
+let gameStarted = false;
+let stars = [];
+let particles = [];
+let explosionTimer = 0;
+let cometsInitialized = false;
+let alienShipsInitialized = false;
+let lastPlayerBulletTime = 0;
+
+// Status Bar Sketch
+let statusBarSketch = function(p) {
+  p.setup = function() {
+    let c = p.createCanvas(1200, 30);
+    c.parent('status-bar-container');
+  };
+
+  p.draw = function() {
+    p.background(50, 50, 50, 200); // Semi-transparent dark background
+    p.noStroke();
+    p.fill(255); // White text
+    p.textSize(14);
+    p.textAlign(p.LEFT, p.CENTER);
+    // Score
+    p.text("Score: " + score, 10, 15);
+    // Star Dust
+    p.text("Star Dust: " + starDust, 150, 15);
+    // Time
+    let timeElapsed = p.millis() - timeStart;
+    let timeRemaining = timeLimit - timeElapsed;
+    p.text("Time: " + p.floor(p.max(0, timeRemaining) / 1000), 290, 15);
+    // Health
+    p.text("Health: " + (ship ? (ship.health * 10 + healthBlocks) : 0), 430, 15);
+    // Health Bar
+    for (let i = 0; i < 10; i++) {
+      if (i < healthBlocks) {
+        p.fill(0, 255, 0); // Green for filled blocks
+      } else {
+        p.fill(100, 100, 100); // Gray for empty blocks
+      }
+      p.rect(570 + i * 10, 11, 8, 8); // 8x8 blocks, 2-pixel gap
+    }
+    // White border at bottom
+    p.stroke(255);
+    p.strokeWeight(1);
+    p.line(0, 29, 1200, 29);
+  };
+};
+
+// Game Sketch
+let gameSketch = function(p) {
+  p.setup = function() {
+    let c = p.createCanvas(1200, 900);
+    c.parent('game-canvas-container');
+    gradientColors = [
+      p.color(255, 69, 0),
+      p.color(255, 99, 71),
+      p.color(255, 159, 64),
+      p.color(255, 215, 84),
+      p.color(255, 235, 84)
+    ];
+    wormholeColors = [
+      p.color(128, 0, 128),
+      p.color(75, 0, 130),
+      p.color(0, 0, 255)
+    ];
+    restartButton = p.createButton('Restart');
+    restartButton.position(0, 0);
+    restartButton.style('background-color', '#00FF00');
+    restartButton.mousePressed(initGame);
+    restartButton.id('restart-button');
+    restartButton.hide();
+    
+    newGameButton = p.createButton('New Game');
+    newGameButton.position(0, 0);
+    newGameButton.style('background-color', '#FFA07A');
+    newGameButton.mousePressed(startGame);
+    newGameButton.id('new-game-button');
+    newGameButton.show();
+    
+    for (let i = 0; i < 300; i++) {
+      stars.push({
+        x: p.random(p.width),
+        y: p.random(p.height),
+        size: p.random(1, 3),
+        phase: p.random(p.TWO_PI)
+      });
+    }
+  };
+
+  function startGame() {
+    newGameButton.hide();
+    gameStarted = true;
+    initGame();
+  }
+
+  function initGame() {
+    ship = {
+      x: p.width / 2,
+      y: p.height - 20,
+      vx: 0,
+      vy: 0,
+      speed: 0.15,
+      teleportCooldown: 0,
+      health: 4,
+      draw: function() {
+        p.push();
+        p.translate(this.x, this.y);
+        if (this.vx !== 0 || this.vy !== 0) {
+          p.rotate(p.atan2(this.vy, this.vx) + p.HALF_PI);
+        }
+        p.fill(0, 255, 255);
+        p.noStroke();
+        p.triangle(0, -11.25, -7.5, 11.25, 7.5, 11.25);
+        p.fill(0, 128, 255);
+        p.ellipse(0, -3.75, 4.5, 4.5);
+        p.fill(0, 255, 255);
+        p.rect(-9, 3.75, 3, 7.5);
+        p.rect(6, 3.75, 3, 7.5);
+        for (let i = 1; i <= 3; i++) {
+          p.fill(0, 128, 255, p.map(i, 1, 3, 150, 50));
+          p.ellipse(0, 11.25 + i * 3.75, 4.5 - i * 0.75, 6);
+        }
+        p.pop();
+      },
+      update: function() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.x = p.constrain(this.x, 0, p.width);
+        this.y = p.constrain(this.y, 0, p.height);
+        if (this.teleportCooldown > 0) {
+          this.teleportCooldown--;
+        }
+      }
+    };
+    
+    sun = {
+      x: p.width / 2,
+      y: p.height / 2,
+      size: 25,
+      draw: function() {
+        p.push();
+        p.translate(this.x, this.y);
+        p.blendMode(p.ADD);
+        let glowLayers = 20;
+        for (let i = 0; i < glowLayers; i++) {
+          let t = i / glowLayers;
+          let r = p.lerp(this.size / 2, this.size * 1.5, t);
+          let col = p.lerpColor(p.color(255, 255, 0), p.color(255, 255, 255), t);
+          col.setAlpha(p.map(i, 0, glowLayers, 200, 0));
+          p.fill(col);
+          p.noStroke();
+          p.ellipse(0, 0, r * 2);
+        }
+        let flareCount = 6;
+        for (let i = 0; i < flareCount; i++) {
+          let angle = p.random(p.TWO_PI);
+          let r = this.size / 2 * 1.2;
+          let x = p.cos(angle) * r;
+          let y = p.sin(angle) * r;
+          let col = p.lerpColor(p.color(255, 165, 0), p.color(255, 255, 0), p.random(1));
+          col.setAlpha(100);
+          p.fill(col);
+          p.ellipse(x, y, 10, 5);
+        }
+        p.blendMode(p.BLEND);
+        p.fill(255, 255, 0);
+        p.noStroke();
+        p.ellipse(0, 0, this.size);
+        p.pop();
+      }
+    };
+    
+    planets = [];
+    let radiusRanges = [
+      { x: [225, 270], y: [112.5, 135] },
+      { x: [270, 315], y: [135, 157.5] },
+      { x: [315, 360], y: [157.5, 180] },
+      { x: [360, 405], y: [180, 202.5] },
+      { x: [405, 450], y: [202.5, 225] }
+    ];
+    for (let i = 0; i < 5; i++) {
+      let { x: [minXRadius, maxXRadius], y: [minYRadius, maxYRadius] } = radiusRanges[i];
+      let orbitRadiusX = p.random(minXRadius, maxXRadius);
+      let orbitRadiusY = p.random(minYRadius, maxYRadius);
+      let angle = p.random(p.TWO_PI);
+      let orbitSpeed = p.random(0.000567, 0.001701);
+      planets.push({
+        orbitRadiusX: orbitRadiusX,
+        orbitRadiusY: orbitRadiusY,
+        angle: angle,
+        orbitSpeed: orbitSpeed,
+        size: p.random(16, 40),
+        color: p.color(p.random(100, 255), p.random(100, 255), p.random(100, 255)),
+        deliveryZone: 50,
+        draw: function() {
+          p.noFill();
+          p.stroke(200, 200, 255, 100);
+          p.strokeWeight(1);
+          p.ellipse(sun.x, sun.y, this.orbitRadiusX * 2, this.orbitRadiusY * 2);
+          this.x = sun.x + p.cos(this.angle) * this.orbitRadiusX;
+          this.y = sun.y + p.sin(this.angle) * this.orbitRadiusY;
+          p.fill(this.color);
+          p.noStroke();
+          p.ellipse(this.x, this.y, this.size);
+        },
+        update: function() {
+          this.angle += this.orbitSpeed;
+        }
+      });
+    }
+    
+    comets = [];
+    cometsInitialized = false;
+    alienShips = [];
+    alienShipsInitialized = false;
+    playerBullets = [];
+    alienBullets = [];
+    healthBlocks = 10;
+    starDust = 4;
+    lastPlayerBulletTime = 0;
+    
+    blackHoles = [];
+    blackHoles.push({
+      x: p.random(p.width),
+      y: p.random(p.height),
+      size: 30,
+      pullRadius: 100,
+      draw: function() {
+        let bhRadius = this.size / 2;
+        p.push();
+        p.translate(this.x, this.y);
+        p.blendMode(p.ADD);
+        for (let i = 0; i < 50; i++) {
+          let t = i / 50;
+          let r = p.lerp(bhRadius, bhRadius * 3, t);
+          let colIndex = p.floor(p.map(t, 0, 1, 0, gradientColors.length - 1));
+          let c1 = gradientColors[colIndex];
+          let c2 = gradientColors[p.min(colIndex + 1, gradientColors.length - 1)];
+          let lerpedColor = p.lerpColor(c1, c2, p.map(t, 0, 1, 0, 1) * gradientColors.length % 1);
+          let alpha = p.map(i, 0, 50, 255, 0);
+          lerpedColor.setAlpha(alpha);
+          p.fill(lerpedColor);
+          p.noStroke();
+          p.ellipse(0, 0, r * 2, r * 0.4);
+        }
+        for (let i = 0; i < 50; i++) {
+          let angle = p.map(i, 0, 50, 0, p.PI);
+          let x = p.cos(angle) * bhRadius * 2;
+          let y = p.sin(angle) * bhRadius * 0.6;
+          let arcColor = p.color(255, 255, 255);
+          arcColor.setAlpha(p.map(i, 0, 50, 180, 0));
+          p.fill(arcColor);
+          p.ellipse(x, -y, 3, 3);
+          p.ellipse(x, y, 3, 3);
+        }
+        for (let i = 0; i < 25; i++) {
+          let r = p.map(i, 0, 25, bhRadius * 1.05, bhRadius * 1.5);
+          let alpha = p.map(i, 0, 25, 80, 0);
+          p.fill(255, 255, 255, alpha);
+          p.ellipse(0, 0, r * 2);
+        }
+        p.blendMode(p.BLEND);
+        p.fill(0);
+        p.ellipse(0, 0, this.size);
+        p.pop();
+      },
+      applyForce: function(ship) {
+        let d = p.dist(ship.x, ship.y, this.x, this.y);
+        if (d < this.pullRadius) {
+          let force = (this.pullRadius - d) / this.pullRadius;
+          let angle = p.atan2(ship.y - this.y, ship.x - this.x);
+          ship.vx += p.cos(angle) * force * 0.0375;
+          ship.vy += p.sin(angle) * force * 0.0375;
+        }
+      }
+    });
+    let attempts = 0;
+    let maxAttempts = 1000;
+    do {
+      blackHoles[0].x = p.random(p.width);
+      blackHoles[0].y = p.random(p.height);
+      attempts++;
+    } while (p.dist(blackHoles[0].x, blackHoles[0].y, sun.x, sun.y) < 600 && attempts < maxAttempts);
+    
+    attempts = 0;
+    let bh2;
+    do {
+      bh2 = {
+        x: p.random(p.width),
+        y: p.random(p.height),
+        size: 30,
+        pullRadius: 100,
+        draw: blackHoles[0].draw,
+        applyForce: blackHoles[0].applyForce
+      };
+      attempts++;
+    } while ((p.dist(blackHoles[0].x, blackHoles[0].y, bh2.x, bh2.y) < 840 || p.dist(bh2.x, bh2.y, sun.x, sun.y) < 600) && attempts < maxAttempts);
+    if (attempts < maxAttempts) {
+      blackHoles.push(bh2);
+    } else {
+      blackHoles[0].x = 300;
+      blackHoles[0].y = 450;
+      bh2 = {
+        x: 900,
+        y: 450,
+        size: 30,
+        pullRadius: 100,
+        draw: blackHoles[0].draw,
+        applyForce: blackHoles[0].applyForce
+      };
+      blackHoles.push(bh2);
+    }
+    
+    wormholes = [];
+    let w1 = {
+      x: p.random(p.width),
+      y: p.random(p.height),
+      size: 20,
+      pair: null,
+      draw: function() {
+        let wRadius = this.size / 2;
+        p.push();
+        p.translate(this.x, this.y);
+        p.blendMode(p.ADD);
+        for (let i = 0; i < 30; i++) {
+          let t = i / 30;
+          let r = p.lerp(wRadius, wRadius * 2, t);
+          let colIndex = p.floor(p.map(t, 0, 1, 0, wormholeColors.length - 1));
+          let c1 = wormholeColors[colIndex];
+          let c2 = wormholeColors[p.min(colIndex + 1, wormholeColors.length - 1)];
+          let lerpedColor = p.lerpColor(c1, c2, p.map(t, 0, 1, 0, 1) * wormholeColors.length % 1);
+          let alpha = p.map(i, 0, 30, 200, 0);
+          lerpedColor.setAlpha(alpha);
+          p.fill(lerpedColor);
+          p.noStroke();
+          p.ellipse(0, 0, r * 2);
+        }
+        p.blendMode(p.BLEND);
+        p.fill(0);
+        p.ellipse(0, 0, this.size);
+        p.pop();
+      },
+      teleport: function(ship) {
+        let d = p.dist(ship.x, ship.y, this.x, this.y);
+        if (d < this.size / 2 && ship.teleportCooldown <= 0) {
+          ship.x = this.pair.x;
+          ship.y = this.pair.y;
+          let angle = p.random(p.TWO_PI);
+          ship.vx = p.cos(angle) * 5;
+          ship.vy = p.sin(angle) * 5;
+          ship.teleportCooldown = 180;
+        }
+      }
+    };
+    let w2 = {
+      x: p.random(p.width),
+      y: p.random(p.height),
+      size: 20,
+      pair: w1,
+      draw: w1.draw,
+      teleport: function(ship) {
+        let d = p.dist(ship.x, ship.y, this.x, this.y);
+        if (d < this.size / 2 && ship.teleportCooldown <= 0) {
+          ship.x = this.pair.x;
+          ship.y = this.pair.y;
+          let angle = p.random(p.TWO_PI);
+          ship.vx = p.cos(angle) * 5;
+          ship.vy = p.sin(angle) * 5;
+          ship.teleportCooldown = 180;
+        }
+      }
+    };
+    attempts = 0;
+    do {
+      w2.x = p.random(p.width);
+      w2.y = p.random(p.height);
+      attempts++;
+    } while (p.dist(w1.x, w1.y, w2.x, w2.y) < 900 && attempts < maxAttempts);
+    if (attempts < maxAttempts) {
+      w1.pair = w2;
+      wormholes.push(w1, w2);
+    } else {
+      w1.x = 300;
+      w1.y = 450;
+      w2.x = 900;
+      w2.y = 450;
+      w1.pair = w2;
+      wormholes.push(w1, w2);
+    }
+    
+    timeStart = p.millis();
+    timeLimit = 300000;
+    score = 0;
+    starDust = 4;
+    healthBlocks = 10;
+    particles = [];
+    explosionTimer = 0;
+    cometsInitialized = false;
+    alienShipsInitialized = false;
+    lastPlayerBulletTime = 0;
+    restartButton.hide();
+    p.loop();
+  }
+
+  p.draw = function() {
+    p.background(0);
+    
+    for (let star of stars) {
+      let alpha = p.map(p.sin(p.frameCount * 0.05 + star.phase), -1, 1, 150, 255);
+      p.fill(255, 255, 255, alpha);
+      p.noStroke();
+      p.ellipse(star.x, star.y, star.size);
+    }
+    
+    if (!gameStarted) {
+      p.fill(255);
+      p.textSize(32);
+      p.textAlign(p.CENTER, p.CENTER);
+      p.text("Cosmic Courier", p.width / 2, p.height / 2 - 50);
+      newGameButton.position(p.width / 2 - newGameButton.width / 2 + p.canvas.offsetLeft, p.height / 2 + p.canvas.offsetTop);
+      newGameButton.show();
+      return;
+    }
+    
+    if (!cometsInitialized && p.millis() - timeStart >= 2000) {
+      for (let i = 0; i < 5; i++) {
+        let angle = p.random(p.TWO_PI);
+        let speed = p.random(1, 3);
+        comets.push({
+          x: p.random(p.width),
+          y: p.random(p.height),
+          vx: p.cos(angle) * speed,
+          vy: p.sin(angle) * speed,
+          draw: function() {
+            for (let j = 1; j <= 3; j++) {
+              let offsetX = -this.vx * j * 2.5;
+              let offsetY = -this.vy * j * 2.5;
+              p.fill(100, 100, 100, p.map(j, 1, 3, 100, 50));
+              p.ellipse(this.x + offsetX, this.y + offsetY, 4 - j);
+            }
+            for (let j = 1; j <= 5; j++) {
+              let offsetX = -this.vx * j * 2.5;
+              let offsetY = -this.vy * j * 2.5;
+              p.fill(139, 69, 19, p.map(j, 1, 5, 150, 50));
+              p.ellipse(this.x + offsetX, this.y + offsetY, 5);
+            }
+            p.fill(255, 0, 0, 100);
+            p.ellipse(this.x, this.y, 7);
+            p.fill(139, 69, 19);
+            p.ellipse(this.x, this.y, 5);
+          },
+          update: function() {
+            this.x += this.vx;
+            this.y += this.vy;
+            if (this.x < 0) this.x = p.width;
+            if (this.x > p.width) this.x = 0;
+            if (this.y < 0) this.y = p.height;
+            if (this.y > p.height) this.y = 0;
+          }
+        });
+      }
+      cometsInitialized = true;
+    }
+    
+    if (!alienShipsInitialized && p.millis() - timeStart >= 30000) {
+      alienShipsInitialized = true;
+    }
+    
+    if (alienShipsInitialized && alienShips.length < 10) {
+      let timeElapsed = (p.millis() - timeStart - 30000) / 1000;
+      let spawnInterval = p.max(60, 300 - timeElapsed * 0.8);
+      if (p.frameCount % p.floor(spawnInterval) === 0) {
+        let edge = p.floor(p.random(4));
+        let x, y;
+        if (edge === 0) { x = 0; y = p.random(p.height); }
+        else if (edge === 1) { x = p.width; y = p.random(p.height); }
+        else if (edge === 2) { x = p.random(p.width); y = 0; }
+        else { x = p.random(p.width); y = p.height; }
+        let angle = p.atan2(ship.y - y, ship.x - x);
+        let speed = p.random(0.2, 0.4);
+        alienShips.push({
+          x: x,
+          y: y,
+          vx: p.cos(angle) * speed,
+          vy: p.sin(angle) * speed,
+          lastShot: 0,
+          draw: function() {
+            p.push();
+            p.translate(this.x, this.y);
+            p.rotate(p.atan2(this.vy, this.vx) + p.HALF_PI);
+            p.fill(128, 128, 128);
+            p.noStroke();
+            p.ellipse(0, 0, 12, 8);
+            p.fill(0, 255, 0);
+            p.ellipse(0, -2, 6, 4);
+            p.pop();
+          },
+          update: function() {
+            let angle = p.atan2(ship.y - this.y, ship.x - this.x);
+            let speed = p.random(0.2, 0.4);
+            this.vx = p.cos(angle) * speed;
+            this.vy = p.sin(angle) * speed;
+            this.x += this.vx;
+            this.y += this.vy;
+            if (this.x < 0) this.x = p.width;
+            if (this.x > p.width) this.x = 0;
+            if (this.y < 0) this.y = p.height;
+            if (this.y > p.height) this.y = 0;
+            if (p.frameCount - this.lastShot >= 120 && alienBullets.length < 50) {
+              let bulletSpeed = 3;
+              let bulletAngle = p.atan2(ship.y - this.y, ship.x - this.x);
+              alienBullets.push({
+                x: this.x,
+                y: this.y,
+                vx: p.cos(bulletAngle) * bulletSpeed,
+                vy: p.sin(bulletAngle) * bulletSpeed,
+                draw: function() {
+                  p.fill(0, 0, 255);
+                  p.noStroke();
+                  p.rect(this.x - 2, this.y - 1, 4, 2);
+                },
+                update: function() {
+                  this.x += this.vx;
+                  this.y += this.vy;
+                }
+              });
+              this.lastShot = p.frameCount;
+            }
+          }
+        });
+      }
+    }
+    
+    if (!p.keyIsDown(p.LEFT_ARROW) && !p.keyIsDown(p.RIGHT_ARROW)) {
+      ship.vx = 0;
+    }
+    if (!p.keyIsDown(p.UP_ARROW) && !p.keyIsDown(p.DOWN_ARROW)) {
+      ship.vy = 0;
+    }
+    
+    if (p.keyIsDown(p.LEFT_ARROW)) ship.vx -= ship.speed;
+    if (p.keyIsDown(p.RIGHT_ARROW)) ship.vx += ship.speed;
+    if (p.keyIsDown(p.UP_ARROW)) ship.vy -= ship.speed;
+    if (p.keyIsDown(p.DOWN_ARROW)) ship.vy += ship.speed;
+    
+    for (let bh of blackHoles) {
+      bh.applyForce(ship);
+    }
+    for (let wh of wormholes) {
+      wh.teleport(ship);
+    }
+    
+    ship.update();
+    
+    if (cometsInitialized) {
+      for (let comet of comets) {
+        comet.update();
+      }
+    }
+    
+    if (alienShipsInitialized) {
+      for (let alien of alienShips) {
+        alien.update();
+      }
+    }
+    for (let bullet of playerBullets) {
+      let closestAlien = null;
+      let minDist = Infinity;
+      for (let alien of alienShips) {
+        let d = p.dist(bullet.x, bullet.y, alien.x, alien.y);
+        if (d < minDist) {
+          minDist = d;
+          closestAlien = alien;
+        }
+      }
+      if (closestAlien) {
+        let angle = p.atan2(closestAlien.y - bullet.y, closestAlien.x - bullet.x);
+        bullet.vx = p.cos(angle) * 5;
+        bullet.vy = p.sin(angle) * 5;
+      }
+      bullet.update();
+    }
+    for (let bullet of alienBullets) {
+      bullet.update();
+    }
+    
+    for (let planet of planets) {
+      planet.update();
+    }
+    
+    if (explosionTimer > 0) {
+      for (let particle of particles) {
+        particle.update();
+        particle.draw();
+      }
+      explosionTimer--;
+      if (explosionTimer <= 0) {
+        particles = [];
+      }
+    }
+    
+    for (let planet of planets) {
+      planet.draw();
+    }
+    sun.draw();
+    if (cometsInitialized) {
+      for (let comet of comets) {
+        comet.draw();
+      }
+    }
+    for (let bh of blackHoles) {
+      bh.draw();
+    }
+    for (let wh of wormholes) {
+      wh.draw();
+    }
+    if (alienShipsInitialized) {
+      for (let alien of alienShips) {
+        alien.draw();
+      }
+    }
+    for (let bullet of playerBullets) {
+      bullet.draw();
+    }
+    for (let bullet of alienBullets) {
+      bullet.draw();
+    }
+    
+    if (explosionTimer == 0) {
+      ship.draw();
+    }
+    
+    let gameOver = false;
+    let totalHealth = ship.health * 10 + healthBlocks;
+    
+    let timeElapsed = p.millis() - timeStart;
+    let timeRemaining = timeLimit - timeElapsed;
+    if (timeRemaining <= 0) {
+      gameOver = true;
+    }
+    
+    if (cometsInitialized) {
+      for (let comet of comets) {
+        let d = p.dist(ship.x, ship.y, comet.x, comet.y);
+        if (d < 7.5 && explosionTimer == 0) {
+          healthBlocks -= 3;
+          if (healthBlocks <= 0 && ship.health > 0) {
+            ship.health -= 1;
+            healthBlocks += 10;
+            if (healthBlocks <= 0) {
+              ship.health -= 1;
+              healthBlocks += 10;
+            }
+          }
+          for (let i = 0; i < 20; i++) {
+            let angle = p.random(p.TWO_PI);
+            let speed = p.random(2, 5);
+            particles.push({
+              x: ship.x,
+              y: ship.y,
+              vx: p.cos(angle) * speed,
+              vy: p.sin(angle) * speed,
+              life: 30,
+              draw: function() {
+                let t = this.life / 30;
+                let col = p.lerpColor(p.color(255, 165, 0), p.color(255, 255, 0), 1 - t);
+                col.setAlpha(p.map(this.life, 0, 30, 0, 255));
+                p.fill(col);
+                p.noStroke();
+                p.ellipse(this.x, this.y, 5);
+              },
+              update: function() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+              }
+            });
+          }
+          explosionTimer = 30;
+          totalHealth = ship.health * 10 + healthBlocks;
+          if (totalHealth <= 0) {
+            ship.health = 0;
+            healthBlocks = 0;
+            gameOver = true;
+          }
+        }
+      }
+    }
+    
+    for (let bh of blackHoles) {
+      let d = p.dist(ship.x, ship.y, bh.x, bh.y);
+      if (d < bh.size / 2) {
+        ship.health = 0;
+        healthBlocks = 0;
+        gameOver = true;
+      }
+    }
+    
+    for (let planet of planets) {
+      let d = p.dist(planet.x, planet.y, sun.x, sun.y);
+      if (d < (planet.size + sun.size) / 2) {
+        healthBlocks -= 20;
+        while (healthBlocks <= 0 && ship.health > 0) {
+          ship.health -= 1;
+          healthBlocks += 10;
+        }
+        if (healthBlocks < 0) {
+          healthBlocks = 0;
+        }
+        totalHealth = ship.health * 10 + healthBlocks;
+        if (totalHealth <= 0) {
+          ship.health = 0;
+          healthBlocks = 0;
+          gameOver = true;
+        }
+      }
+    }
+    
+    let newAlienBullets = [];
+    for (let bullet of alienBullets) {
+      let d = p.dist(ship.x, ship.y, bullet.x, bullet.y);
+      if (d < 7.5 && explosionTimer == 0) {
+        healthBlocks -= 1;
+        if (healthBlocks <= 0 && ship.health > 0) {
+          ship.health -= 1;
+          healthBlocks = 10;
+          for (let i = 0; i < 20; i++) {
+            let angle = p.random(p.TWO_PI);
+            let speed = p.random(2, 5);
+            particles.push({
+              x: ship.x,
+              y: ship.y,
+              vx: p.cos(angle) * speed,
+              vy: p.sin(angle) * speed,
+              life: 30,
+              draw: function() {
+                let t = this.life / 30;
+                let col = p.lerpColor(p.color(255, 165, 0), p.color(255, 255, 0), 1 - t);
+                col.setAlpha(p.map(this.life, 0, 30, 0, 255));
+                p.fill(col);
+                p.noStroke();
+                p.ellipse(this.x, this.y, 5);
+              },
+              update: function() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+              }
+            });
+          }
+          explosionTimer = 30;
+        }
+        totalHealth = ship.health * 10 + healthBlocks;
+        if (totalHealth <= 0) {
+          ship.health = 0;
+          healthBlocks = 0;
+          gameOver = true;
+        }
+      } else if (bullet.x >= 0 && bullet.x <= p.width && bullet.y >= 0 && bullet.y <= p.height) {
+        newAlienBullets.push(bullet);
+      }
+    }
+    alienBullets = newAlienBullets;
+    
+    let newAlienShips = [];
+    if (alienShipsInitialized && explosionTimer == 0) {
+      for (let alien of alienShips) {
+        let d = p.dist(ship.x, ship.y, alien.x, alien.y);
+        if (d < 7.5) {
+          healthBlocks -= 1;
+          if (healthBlocks <= 0 && ship.health > 0) {
+            ship.health -= 1;
+            healthBlocks = 10;
+          }
+          for (let i = 0; i < 20; i++) {
+            let angle = p.random(p.TWO_PI);
+            let speed = p.random(2, 5);
+            particles.push({
+              x: ship.x,
+              y: ship.y,
+              vx: p.cos(angle) * speed,
+              vy: p.sin(angle) * speed,
+              life: 30,
+              draw: function() {
+                let t = this.life / 30;
+                let col = p.lerpColor(p.color(255, 165, 0), p.color(255, 255, 0), 1 - t);
+                col.setAlpha(p.map(this.life, 0, 30, 0, 255));
+                p.fill(col);
+                p.noStroke();
+                p.ellipse(this.x, this.y, 5);
+              },
+              update: function() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+              }
+            });
+          }
+          for (let i = 0; i < 20; i++) {
+            let angle = p.random(p.TWO_PI);
+            let speed = p.random(2, 5);
+            particles.push({
+              x: alien.x,
+              y: alien.y,
+              vx: p.cos(angle) * speed,
+              vy: p.sin(angle) * speed,
+              life: 30,
+              draw: function() {
+                let t = this.life / 30;
+                let col = p.lerpColor(p.color(255, 165, 0), p.color(255, 255, 0), 1 - t);
+                col.setAlpha(p.map(this.life, 0, 30, 0, 255));
+                p.fill(col);
+                p.noStroke();
+                p.ellipse(this.x, this.y, 5);
+              },
+              update: function() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+              }
+            });
+          }
+          explosionTimer = 30;
+          starDust += 3;
+          totalHealth = ship.health * 10 + healthBlocks;
+          if (totalHealth <= 0) {
+            ship.health = 0;
+            healthBlocks = 0;
+            gameOver = true;
+          }
+          continue;
+        }
+        newAlienShips.push(alien);
+      }
+      alienShips = newAlienShips;
+    }
+    
+    let newPlayerBullets = [];
+    newAlienShips = [];
+    for (let bullet of playerBullets) {
+      let hit = false;
+      for (let alien of alienShips) {
+        let d = p.dist(bullet.x, bullet.y, alien.x, alien.y);
+        if (d < 7.5) {
+          hit = true;
+          starDust += 3;
+          for (let i = 0; i < 20; i++) {
+            let angle = p.random(p.TWO_PI);
+            let speed = p.random(2, 5);
+            particles.push({
+              x: alien.x,
+              y: alien.y,
+              vx: p.cos(angle) * speed,
+              vy: p.sin(angle) * speed,
+              life: 30,
+              draw: function() {
+                let t = this.life / 30;
+                let col = p.lerpColor(p.color(255, 165, 0), p.color(255, 255, 0), 1 - t);
+                col.setAlpha(p.map(this.life, 0, 30, 0, 255));
+                p.fill(col);
+                p.noStroke();
+                p.ellipse(this.x, this.y, 5);
+              },
+              update: function() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life--;
+              }
+            });
+          }
+          break;
+        }
+      }
+      if (!hit && bullet.x >= 0 && bullet.x <= p.width && bullet.y >= 0 && bullet.y <= p.height) {
+        newPlayerBullets.push(bullet);
+      }
+    }
+    for (let alien of alienShips) {
+      let hit = false;
+      for (let bullet of playerBullets) {
+        let d = p.dist(bullet.x, bullet.y, alien.x, alien.y);
+        if (d < 7.5) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        newAlienShips.push(alien);
+      }
+    }
+    playerBullets = newPlayerBullets;
+    alienShips = newAlienShips;
+    
+    if (gameOver) {
+      p.fill(0, 0, 255);
+      p.textSize(32);
+      p.textAlign(p.CENTER, p.CENTER);
+      p.text("Game Over", p.width / 2, p.height / 2);
+      restartButton.position(p.width / 2 - restartButton.width / 2 + p.canvas.offsetLeft, p.height / 2 + 50 + p.canvas.offsetTop);
+      restartButton.show();
+      p.noLoop();
+    }
+  };
+
+  p.keyPressed = function() {
+    if (p.keyCode == 32 && gameStarted && explosionTimer == 0) {
+      for (let planet of planets) {
+        let d = p.dist(ship.x, ship.y, planet.x, planet.y);
+        if (d < planet.deliveryZone) {
+          score += 1;
+          if (starDust >= 1) {
+            starDust = p.max(0, starDust - 1);
+            timeLimit += 5000;
+          }
+        }
+      }
+    }
+    if (p.key == 'b' && gameStarted && explosionTimer == 0 && p.frameCount - lastPlayerBulletTime >= 30 && playerBullets.length < 20) {
+      let bulletSpeed = 5;
+      let bulletAngle = (ship.vx !== 0 || ship.vy !== 0) ? p.atan2(ship.vy, ship.vx) : -p.HALF_PI;
+      playerBullets.push({
+        x: ship.x,
+        y: ship.y,
+        vx: p.cos(bulletAngle) * bulletSpeed,
+        vy: p.sin(bulletAngle) * bulletSpeed,
+        draw: function() {
+          p.fill(0, 255, 0);
+          p.noStroke();
+          p.rect(this.x - 2, this.y - 1, 4, 2);
+        },
+        update: function() {
+          this.x += this.vx;
+          this.y += this.vy;
+        }
+      });
+      lastPlayerBulletTime = p.frameCount;
+    }
+  };
+};
+
+// Initialize both sketches
+new p5(statusBarSketch);
+new p5(gameSketch);
+</script>
+</body>
+</html>
